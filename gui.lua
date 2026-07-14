@@ -147,6 +147,23 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
         for _, k in ipairs(allKeys) do dict[k] = selectedSet[k] or nil end
     end
 
+    -- Milenium's own :dropdown() widget has a real bug — its row-label
+    -- TextLabel's Text is hardcoded to the literal string "Dropdown" in the
+    -- library source, completely ignoring options.name (every other widget
+    -- type — toggle/slider/textbox/button — DOES use cfg.name correctly;
+    -- dropdown is the one exception). dropdown() returns its internal cfg
+    -- table with a metatable, and cfg.items is the exact same table the
+    -- label instance lives in (`local items = cfg.items` inside the
+    -- library), so the safe workaround is just overwriting that instance's
+    -- Text ourselves right after creation instead of patching the library.
+    local function dropdownFixed(container, options)
+        local dd = container:dropdown(options)
+        if dd and dd.items and dd.items.name then
+            dd.items.name.Text = options.name
+        end
+        return dd
+    end
+
     -- Renders a live Settings snapshot back into the same hand-editable Lua
     -- table literal shape as wolyware_stealth_config.lua, so whatever's been
     -- tweaked in the GUI can be copy-pasted out as a static text config too.
@@ -201,6 +218,38 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
             end
         end
     end
+
+    -- ── autoload the last-used config, BEFORE any widget below reads
+    -- Settings as its "default" ─────────────────────────────────────────
+    -- Every toggle/slider built further down captures `default =
+    -- Settings.X.Y` ONCE, at construction time — it has no way to notice a
+    -- later change to Settings.X.Y and repaint itself. Running the merge
+    -- here, before window:seperator/tab/section calls start, means every
+    -- widget gets built with the ALREADY-CORRECT autoloaded values instead
+    -- of whatever localDefaults() shipped with. Doing this merge AFTER
+    -- widget construction (like Save/Load do, where a full destroy+rebuild
+    -- of the whole GUI is expected and cheap) still updated Settings
+    -- correctly — gameplay behavior was right — but the GUI itself kept
+    -- showing the pre-merge defaults (usually all-off) until you manually
+    -- touched something, which read as "load did nothing."
+    local LAST_CONFIG_MARKER = library.directory .. "/last_stealth_config.txt"
+    pcall(function()
+        if isfile and isfile(LAST_CONFIG_MARKER) then
+            local lastName = readfile(LAST_CONFIG_MARKER)
+            if lastName and lastName ~= "" then
+                local cfgPath = library.directory .. "/configs/" .. lastName .. ".cfg"
+                if isfile(cfgPath) then
+                    local chunk = loadstring(readfile(cfgPath))
+                    if chunk then
+                        local ok, result = pcall(chunk)
+                        if ok and type(result) == "table" then
+                            mergeInto(Settings, result)
+                        end
+                    end
+                end
+            end
+        end
+    end)
 
     -- ── keep GUI toggles synced with keybind-driven changes ─────────────
     -- stealth/keybinds_stealth.lua flips several Settings.X.Enabled fields
@@ -335,7 +384,7 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
         -- stealth/keybinds_stealth.lua checks is Global.Keybinds.TargetLock
         -- (same discrepancy noted in main/gui.lua for the full build).
         addKeybindCapture(tl, "Keybind", Settings.Global.Keybinds.TargetLock, function(v) Settings.Global.Keybinds.TargetLock = v end)
-        tl:dropdown({ name = "Selection Mode", items = { "Auto", "Manual" }, default = Settings.TargetLock.SelectionMode, callback = function(v) Settings.TargetLock.SelectionMode = v end })
+        dropdownFixed(tl, { name = "Selection Mode", items = { "Auto", "Manual" }, default = Settings.TargetLock.SelectionMode, callback = function(v) Settings.TargetLock.SelectionMode = v end })
     end
 
     -- One sidebar entry ("Silent Aim") with FIVE sub-tabs, using the
@@ -358,11 +407,11 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
         sa:toggle({ name = "Enabled", default = Settings.SilentAim.Enabled, callback = function(v) Settings.SilentAim.Enabled = v end })
         sa:slider({ name = "Hit Chance", min = 0, max = 100, interval = 1, default = Settings.SilentAim.HitChance, callback = function(n) Settings.SilentAim.HitChance = n end })
         sa:toggle({ name = "Closest Part", default = Settings.SilentAim.Closest, callback = function(v) Settings.SilentAim.Closest = v end })
-        sa:dropdown({ name = "Hit Part (if not Closest)", items = { "Head", "HumanoidRootPart", "Torso", "UpperTorso" }, default = Settings.SilentAim.HitPart, callback = function(v) Settings.SilentAim.HitPart = v end })
+        dropdownFixed(sa, { name = "Hit Part (if not Closest)", items = { "Head", "HumanoidRootPart", "Torso", "UpperTorso" }, default = Settings.SilentAim.HitPart, callback = function(v) Settings.SilentAim.HitPart = v end })
         sa:slider({ name = "Hitbox Scale", min = 0.1, max = 2, interval = 0.05, default = Settings.SilentAim.HitboxScale, callback = function(n) Settings.SilentAim.HitboxScale = n end })
         do
             local partNames = dictKeys(Settings.SilentAim.HitboxParts)
-            sa:dropdown({ name = "Hitbox Parts", items = partNames, multi = true, default = partNames, callback = function(sel) applyDictSelection(Settings.SilentAim.HitboxParts, partNames, sel) end })
+            dropdownFixed(sa, { name = "Hitbox Parts", items = partNames, multi = true, default = partNames, callback = function(sel) applyDictSelection(Settings.SilentAim.HitboxParts, partNames, sel) end })
         end
         sa:slider({ name = "Point Scale", min = 0.05, max = 1, interval = 0.05, default = Settings.SilentAim.PointScale, callback = function(n) Settings.SilentAim.PointScale = n end })
 
@@ -415,7 +464,7 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
 
         local section = hhMain:column({}):section({ name = "Aim Assist", default = true, size = 1 })
         section:toggle({ name = "Enabled", default = Settings.HoverHelper.Enabled, callback = function(v) Settings.HoverHelper.Enabled = v end })
-        section:dropdown({ name = "Activation Mode", items = { "MouseHold", "KeyHold", "Toggle", "Always", "ShootLock" }, default = Settings.HoverHelper.Activation.Mode, callback = function(v) Settings.HoverHelper.Activation.Mode = v end })
+        dropdownFixed(section, { name = "Activation Mode", items = { "MouseHold", "KeyHold", "Toggle", "Always", "ShootLock" }, default = Settings.HoverHelper.Activation.Mode, callback = function(v) Settings.HoverHelper.Activation.Mode = v end })
         addKeybindCapture(section, "Activation Key", Settings.HoverHelper.Activation.Key, function(v) Settings.HoverHelper.Activation.Key = v end)
         section:toggle({ name = "Lock On Click", default = Settings.HoverHelper.LockOnClick, callback = function(v) Settings.HoverHelper.LockOnClick = v end })
         section:toggle({ name = "Weapon Only", default = Settings.HoverHelper.WeaponOnly, callback = function(v) Settings.HoverHelper.WeaponOnly = v end })
@@ -452,7 +501,7 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
         local triggerBot = window:tab({ name = "Trigger Bot", tabs = { "Trigger Bot" } })
         local section = triggerBot:column({}):section({ name = "Trigger Bot", default = true, size = 1 })
         section:toggle({ name = "Enabled", default = Settings.TriggerBot.Enabled, callback = function(v) Settings.TriggerBot.Enabled = v end })
-        section:dropdown({ name = "Mode", items = { "Hold", "Toggle", "Always" }, default = Settings.TriggerBot.Mode, callback = function(v) Settings.TriggerBot.Mode = v end })
+        dropdownFixed(section, { name = "Mode", items = { "Hold", "Toggle", "Always" }, default = Settings.TriggerBot.Mode, callback = function(v) Settings.TriggerBot.Mode = v end })
         addKeybindCapture(section, "Fire Key", Settings.TriggerBot.Key, function(v) Settings.TriggerBot.Key = v end)
         section:toggle({ name = "Require FOV Target", default = Settings.TriggerBot.RequireFovTarget, callback = function(v) Settings.TriggerBot.RequireFovTarget = v end })
         section:toggle({ name = "Visibility Check", default = Settings.TriggerBot.VisibilityCheck, callback = function(v) Settings.TriggerBot.VisibilityCheck = v end })
@@ -485,7 +534,15 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
     end
 
     do
-        local shotgunSpread = window:tab({ name = "Shotgun Spread", tabs = { "Shotgun Spread" } })
+        -- Dynamic Spread gets its own 3 sub-tabs (same multi-page pattern
+        -- used above for Silent Aim's Main/Prediction/FOV/...) instead of a
+        -- dropdown trying to show/hide sliders at runtime — Milenium gives
+        -- no clean way to toggle a widget's visibility after creation, so a
+        -- real page switch is the reliable option.
+        local shotgunSpread, dsClose, dsMid, dsFar = window:tab({
+            name = "Shotgun Spread",
+            tabs = { "Shotgun Spread", "Close Range", "Mid Range", "Far Range" },
+        })
         local section = shotgunSpread:column({}):section({ name = "Shotgun Spread", default = true, size = 1 })
         section:toggle({ name = "Enabled (reduce spread)", default = Settings.ShotgunSpread.Enabled, callback = function(v) Settings.ShotgunSpread.Enabled = v end })
         -- Fixed, known weapon list (same names wolyware_stealth_config.lua
@@ -510,6 +567,27 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
             end
             section:slider({ name = weapon .. " Multiplier", min = 0, max = 1, interval = 0.05, default = data.Multiplier, flag = "shotgunspread_" .. weapon, callback = function(n) data.Multiplier = n end })
         end
+
+        -- Every widget below gets an explicit flag (same reasoning as the
+        -- fixed weapon loop above) — this is a brand-new section being
+        -- inserted into an existing, already-shipped flag sequence, so
+        -- leaving any of these on Milenium's auto-numbered "flagnumberN"
+        -- fallback would shift every widget declared AFTER this section on
+        -- every build from here on, corrupting already-saved configs.
+        local ds = Settings.DynamicSpread
+        local dsMain = shotgunSpread:column({}):section({ name = "Dynamic Spread (range-based)", default = false, size = 1 })
+        dsMain:toggle({ name = "Enabled", default = ds.Enabled, flag = "dynamicspread_enabled", callback = function(v) ds.Enabled = v end })
+        dsMain:label({ name = "Requires \"Enabled (reduce spread)\" above ON — the Spread side of each zone does nothing unless Shotgun Spread itself is enabled for that weapon. Anti-Curve Angle works independently of that toggle." })
+        dsMain:slider({ name = "Fallback Weapon Range", min = 10, max = 1000, interval = 10, default = ds.FallbackRange, flag = "dynamicspread_fallbackrange", callback = function(n) ds.FallbackRange = n end })
+
+        local function zoneSection(page, label, zone, flagPrefix)
+            local section2 = page:column({}):section({ name = label, default = true, size = 1 })
+            section2:slider({ name = "Spread", min = 0, max = 1, interval = 0.05, default = zone.Spread, flag = flagPrefix .. "_spread", callback = function(n) zone.Spread = n end })
+            section2:slider({ name = "Anti-Curve Angle", min = 0, max = 90, interval = 1, default = zone.AngleLimit, flag = flagPrefix .. "_angle", callback = function(n) zone.AngleLimit = n end })
+        end
+        zoneSection(dsClose, "Close Range (0%-25% of gun's max range)", ds.Close, "dynamicspread_close")
+        zoneSection(dsMid,   "Mid Range (25%-50% of gun's max range)", ds.Mid,   "dynamicspread_mid")
+        zoneSection(dsFar,   "Far Range (50%-100%+ of gun's max range)", ds.Far, "dynamicspread_far")
     end
 
     window:seperator({ name = "Visual" })
@@ -535,19 +613,66 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
         local skin = window:tab({ name = "Skin Changer", tabs = { "Skin Changer" } })
         local section = skin:column({}):section({ name = "Skin Changer", default = true, size = 1 })
         section:toggle({ name = "Enabled", default = Settings.SkinChanger.Enabled, callback = function(v) Settings.SkinChanger.Enabled = v end })
-        local function serializeWeaponSkins(dict)
-            local parts = {}
-            for tool, skin in pairs(dict) do parts[#parts + 1] = tool .. ":" .. skin end
-            return table.concat(parts, ", ")
+
+        local NONE = "None"
+
+        -- Flags are derived from the tool/skin NAME itself, not widget
+        -- position — the number of dropdowns here varies with how many
+        -- skinned weapons the game currently has, so a position-based
+        -- auto-flag would shift every other widget's saved value whenever
+        -- that count changes between sessions.
+        local function skinDropdown(toolName, skinNames)
+            table.insert(skinNames, 1, NONE)
+            local current = Settings.SkinChanger.Weapons[toolName] or NONE
+            dropdownFixed(section, { name = toolName .. " Skin", items = skinNames, default = current, flag = "skinchanger_" .. toolName, callback = function(v)
+                if v == NONE then
+                    Settings.SkinChanger.Weapons[toolName] = nil
+                else
+                    Settings.SkinChanger.Weapons[toolName] = v
+                end
+            end })
         end
-        section:textbox({ name = "Tool:Skin pairs (comma sep.)", default = serializeWeaponSkins(Settings.SkinChanger.Weapons), callback = function(text)
-            local dict = {}
-            for _, pair in ipairs(splitList(text)) do
-                local tool, skin = pair:match("^(.-):(.+)$")
-                if tool and skin then dict[tool] = skin end
+
+        -- Guns — read live from the game's own skin-shop data
+        -- (ReplicatedStorage.SkinModules, same source core/skin_changer.lua
+        -- itself reads from) so this list can't go stale even if the game
+        -- adds new weapons/skins later.
+        local skinModules = game:GetService("ReplicatedStorage"):FindFirstChild("SkinModules")
+        if skinModules then
+            local ok, skinModulesReq = pcall(require, skinModules)
+            if ok and type(skinModulesReq) == "table" then
+                local toolNames = {}
+                for toolName in pairs(skinModulesReq) do
+                    if toolName ~= "Bats" then table.insert(toolNames, toolName) end
+                end
+                table.sort(toolNames)
+                for _, toolName in ipairs(toolNames) do
+                    local names = {}
+                    for skinName in pairs(skinModulesReq[toolName]) do table.insert(names, skinName) end
+                    table.sort(names)
+                    if #names > 0 then skinDropdown(toolName, names) end
+                end
             end
-            Settings.SkinChanger.Weapons = dict
-        end })
+
+            -- Bats — one flat folder of skin models shared by the single
+            -- "[Bat]" tool, not one sub-table per tool like guns.
+            local batsFolder = skinModules:FindFirstChild("Bats")
+            if batsFolder then
+                local names = {}
+                for _, child in ipairs(batsFolder:GetChildren()) do table.insert(names, child.Name) end
+                table.sort(names)
+                if #names > 0 then skinDropdown("[Bat]", names) end
+            end
+        end
+
+        -- Knife — no live game lookup exists for these, so
+        -- core/skin_changer.lua's own hardcoded KnifeSkins table (the
+        -- actual source of truth applyKnife reads from) is exposed via
+        -- _G.WolyKnifeSkinNames instead. Keyed to whatever tool name
+        -- InventorySorter.KnifeName is currently set to.
+        if _G.WolyKnifeSkinNames and #_G.WolyKnifeSkinNames > 0 and Settings.InventorySorter.KnifeName ~= "" then
+            skinDropdown(Settings.InventorySorter.KnifeName, table.clone(_G.WolyKnifeSkinNames))
+        end
     end
 
     do
@@ -614,7 +739,6 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
     -- hang onto the list WIDGET's own return value ourselves and call its
     -- own `.refresh_options(names)` directly, which needs no access to
     -- config_holder at all. That's what listWidget below is for.
-    local LAST_CONFIG_MARKER = library.directory .. "/last_stealth_config.txt"
 
     local initOk, initErr = pcall(function()
         window:seperator({ name = "Settings" })
@@ -782,33 +906,6 @@ local function buildMileniumGUI(Settings, wolyMemAdd, wolyTimeIt)
     end)
     if not initOk then
         warn("Wolyware Stealth: building the Configs tab failed — " .. tostring(initErr) .. " — Save/Load tab unavailable.")
-    end
-
-    -- ── autoload the last-used config on startup ────────────────────────
-    -- Until now there was NO autoload at all — Save/Load only ever wrote/
-    -- read named .cfg files on disk when clicked; Settings always started
-    -- from localDefaults() fresh every single run regardless of what was
-    -- saved. Reads whatever was explicitly marked via "Set as Autoload"
-    -- above and loads it before the menu is even shown, the same way the
-    -- full wolyware.lua build autoloads Wolyware/settings.json every run.
-    if initOk then
-        pcall(function()
-            if isfile and isfile(LAST_CONFIG_MARKER) then
-                local lastName = readfile(LAST_CONFIG_MARKER)
-                if lastName and lastName ~= "" then
-                    local cfgPath = library.directory .. "/configs/" .. lastName .. ".cfg"
-                    if isfile(cfgPath) then
-                        local chunk = loadstring(readfile(cfgPath))
-                        if chunk then
-                            local ok, result = pcall(chunk)
-                            if ok and type(result) == "table" then
-                                mergeInto(Settings, result)
-                            end
-                        end
-                    end
-                end
-            end
-        end)
     end
 
     -- Config Output: Export (read-only dump of the CURRENT Settings table,
